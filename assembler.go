@@ -25,6 +25,7 @@ type assemblyBuffer struct {
 	Expected      int
 	Segments      map[int][]byte // index → сырые байты
 	Cycles        int
+	lastSeenCount int // количество сегментов на прошлом тике, для детекции остановки
 }
 
 // Assembler управляет буферами сборки.
@@ -123,14 +124,19 @@ func (a *Assembler) tick() {
 		if len(buf.Segments) == buf.Expected {
 			log.Printf("request %d: all %d segments ready", ts, buf.Expected)
 			a.deliver(ts, buf, false)
+			continue
+		}
+
+		current := len(buf.Segments)
+		if current == buf.lastSeenCount {
+			// За последний тик новых сегментов не поступило —
+			// агент уже отправил всё, что мог; остальные потеряны.
+			log.Printf("request %d: stalled at %d/%d, delivering with error", ts, current, buf.Expected)
+			a.deliver(ts, buf, true)
 		} else {
+			buf.lastSeenCount = current
 			buf.Cycles++
-			log.Printf("request %d: %d/%d segments, cycle %d/%d",
-				ts, len(buf.Segments), buf.Expected, buf.Cycles, maxCycles)
-			if buf.Cycles >= maxCycles {
-				log.Printf("request %d: timeout, delivering with error", ts)
-				a.deliver(ts, buf, true)
-			}
+			log.Printf("request %d: %d/%d segments, cycle %d", ts, current, buf.Expected, buf.Cycles)
 		}
 	}
 }
