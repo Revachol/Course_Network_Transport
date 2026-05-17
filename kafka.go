@@ -24,13 +24,11 @@ func RunKafkaConsumer(a *Assembler) {
 	topic := getEnv("KAFKA_TOPIC", "audiobook-segments")
 
 	r := kafka.NewReader(kafka.ReaderConfig{
-		Brokers:        []string{broker},
-		Topic:          topic,
-		GroupID:        "transport-consumer",
-		MinBytes:       1,
-		MaxBytes:       10 << 20, // 10 МБ
-		CommitInterval: time.Second,
-		StartOffset:    kafka.LastOffset,
+		Brokers:     []string{broker},
+		Topic:       topic,
+		MinBytes:    1,
+		MaxBytes:    10 << 20,
+		StartOffset: kafka.LastOffset,
 	})
 	defer r.Close()
 

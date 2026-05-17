@@ -6,7 +6,7 @@ import (
 )
 
 func main() {
-	port := getEnv("PORT", "8080")
+	port := getEnv("PORT", "8081")
 
 	hub := NewHub()
 	assembler := NewAssembler(hub)

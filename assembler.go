@@ -11,9 +11,9 @@ import (
 )
 
 const (
-	lossPercent = 4  // вероятность потери сегмента, %
-	timerSec    = 2  // интервал сборки, секунды
-	maxCycles   = 3  // после скольких циклов отправить с ошибкой
+	lossPercent = 4   // вероятность потери сегмента, %
+	timerSec    = 2   // интервал сборки, секунды
+	maxCycles   = 30  // 30 × 2s = 60 секунд ожидания до отправки с ошибкой
 )
 
 // assemblyBuffer хранит состояние сборки одного запроса.
@@ -148,7 +148,7 @@ func (a *Assembler) deliver(ts int64, buf *assemblyBuffer, hasError bool) {
 		AudiobookPlaybackStartPoint:  buf.StartPoint,
 	}
 
-	if !hasError && len(buf.Segments) > 0 {
+	if len(buf.Segments) > 0 {
 		msg.AudiobookFullPayload = assembleBase64(buf.Segments)
 	}
 
