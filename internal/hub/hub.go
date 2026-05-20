@@ -1,4 +1,4 @@
-package main
+package hub
 
 import (
 	"encoding/json"
@@ -31,7 +31,7 @@ func (c *Client) Send(v any) {
 // Hub управляет всеми подключёнными клиентами.
 type Hub struct {
 	mu      sync.RWMutex
-	clients map[string]*Client // listenerName → Client
+	clients map[string]*Client
 }
 
 func NewHub() *Hub {

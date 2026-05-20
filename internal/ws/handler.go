@@ -1,4 +1,4 @@
-package main
+package ws
 
 import (
 	"encoding/json"
@@ -6,14 +6,19 @@ import (
 	"net/http"
 
 	"github.com/gorilla/websocket"
+
+	"transport/internal/agent"
+	"transport/internal/assembler"
+	"transport/internal/hub"
+	"transport/internal/models"
 )
 
 var upgrader = websocket.Upgrader{
-	CheckOrigin: func(r *http.Request) bool { return true }, // разрешаем все origins для учебного проекта
+	CheckOrigin: func(r *http.Request) bool { return true },
 }
 
-// WSHandler обрабатывает WebSocket-соединения на /ws/audiobook-stream.
-func WSHandler(hub *Hub, assembler *Assembler) http.HandlerFunc {
+// NewHandler возвращает http.HandlerFunc для /ws/audiobook-stream.
+func NewHandler(h *hub.Hub, a *assembler.Assembler, ac *agent.Client) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		listenerName := r.URL.Query().Get("listenerName")
 		if listenerName == "" {
@@ -27,14 +32,13 @@ func WSHandler(hub *Hub, assembler *Assembler) http.HandlerFunc {
 			return
 		}
 
-		client := &Client{ListenerName: listenerName, Conn: conn}
-		hub.Register(client)
+		client := &hub.Client{ListenerName: listenerName, Conn: conn}
+		h.Register(client)
 		defer func() {
-			hub.Unregister(client)
+			h.Unregister(client)
 			conn.Close()
 		}()
 
-		// Читаем сообщения от клиента
 		for {
 			_, data, err := conn.ReadMessage()
 			if err != nil {
@@ -45,7 +49,7 @@ func WSHandler(hub *Hub, assembler *Assembler) http.HandlerFunc {
 				break
 			}
 
-			var msg AudiobookChatSendMessage
+			var msg models.AudiobookChatSendMessage
 			if err := json.Unmarshal(data, &msg); err != nil {
 				log.Printf("unmarshal error: %v", err)
 				continue
@@ -54,11 +58,9 @@ func WSHandler(hub *Hub, assembler *Assembler) http.HandlerFunc {
 			log.Printf("request from %s: book=%q mode=%s",
 				msg.AudiobookListenerName, msg.AudiobookTitle, msg.AudiobookRequestMode)
 
-			// Регистрируем ожидаемую сборку
-			assembler.Expect(msg)
+			a.Expect(msg)
 
-			// Отправляем задачу агенту
-			task := AudiobookStreamTask{
+			task := models.AudiobookStreamTask{
 				AudiobookTitle:            msg.AudiobookTitle,
 				AudiobookRequestTimestamp: msg.AudiobookRequestTimestamp,
 				AudiobookRequestMode:      msg.AudiobookRequestMode,
@@ -67,10 +69,9 @@ func WSHandler(hub *Hub, assembler *Assembler) http.HandlerFunc {
 				AudiobookListenerName:     msg.AudiobookListenerName,
 			}
 
-			if err := InitiateSegmentation(task); err != nil {
+			if err := ac.InitiateSegmentation(task); err != nil {
 				log.Printf("agent error: %v", err)
-				// Сообщаем клиенту об ошибке немедленно
-				client.Send(AudiobookDeliveryMessage{
+				client.Send(models.AudiobookDeliveryMessage{
 					AudiobookListenerName:        msg.AudiobookListenerName,
 					AudiobookRequestTimestamp:    msg.AudiobookRequestTimestamp,
 					AudiobookDeliveryStatusError: true,

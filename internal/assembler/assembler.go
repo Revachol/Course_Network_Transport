@@ -1,4 +1,4 @@
-package main
+package assembler
 
 import (
 	"encoding/base64"
@@ -8,15 +8,17 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	"transport/internal/hub"
+	"transport/internal/models"
 )
 
 const (
-	lossPercent = 4   // вероятность потери сегмента, %
-	timerSec    = 2   // интервал сборки, секунды
-	maxCycles   = 30  // 30 × 2s = 60 секунд ожидания до отправки с ошибкой
+	lossPercent = 4 // вероятность потери сегмента, %
+	timerSec    = 2 // интервал сборки, секунды
+	maxCycles   = 3 // после скольких циклов отправить с ошибкой
 )
 
-// assemblyBuffer хранит состояние сборки одного запроса.
 type assemblyBuffer struct {
 	ListenerName  string
 	Title         string
@@ -25,25 +27,24 @@ type assemblyBuffer struct {
 	Expected      int
 	Segments      map[int][]byte // index → сырые байты
 	Cycles        int
-	lastSeenCount int // количество сегментов на прошлом тике, для детекции остановки
 }
 
-// Assembler управляет буферами сборки.
+// Assembler управляет буферами сборки сегментов.
 type Assembler struct {
 	mu      sync.Mutex
 	buffers map[int64]*assemblyBuffer
-	hub     *Hub
+	hub     *hub.Hub
 }
 
-func NewAssembler(hub *Hub) *Assembler {
+func NewAssembler(h *hub.Hub) *Assembler {
 	return &Assembler{
 		buffers: make(map[int64]*assemblyBuffer),
-		hub:     hub,
+		hub:     h,
 	}
 }
 
 // Expect регистрирует ожидаемую сборку сразу после отправки задачи агенту.
-func (a *Assembler) Expect(req AudiobookChatSendMessage) {
+func (a *Assembler) Expect(req models.AudiobookChatSendMessage) {
 	startPoint := ""
 	if req.AudiobookRequestMode == "BY_CHAPTER" {
 		startPoint = fmt.Sprintf("Глава %d", req.AudiobookChapterNumber)
@@ -63,7 +64,7 @@ func (a *Assembler) Expect(req AudiobookChatSendMessage) {
 }
 
 // AddSegment добавляет сегмент в буфер с имитацией потери 4%.
-func (a *Assembler) AddSegment(seg AudiobookSegment) {
+func (a *Assembler) AddSegment(seg models.AudiobookSegment) {
 	if rand.Intn(100) < lossPercent {
 		log.Printf("LOST segment %d/%d for request %d",
 			seg.CurrentAudiobookSegmentIndex, seg.TotalAudiobookSegments, seg.AudiobookRequestTimestamp)
@@ -81,7 +82,6 @@ func (a *Assembler) AddSegment(seg AudiobookSegment) {
 
 	buf, ok := a.buffers[seg.AudiobookRequestTimestamp]
 	if !ok {
-		// Буфер создаётся на лету, если Expect не был вызван
 		buf = &assemblyBuffer{
 			ListenerName:  seg.AudiobookListenerName,
 			Title:         seg.AudiobookTitle,
@@ -112,7 +112,6 @@ func (a *Assembler) tick() {
 
 	for ts, buf := range a.buffers {
 		if buf.Expected == 0 {
-			// Ещё нет ни одного сегмента
 			buf.Cycles++
 			if buf.Cycles > maxCycles {
 				log.Printf("request %d: no segments at all, delivering error", ts)
@@ -124,19 +123,14 @@ func (a *Assembler) tick() {
 		if len(buf.Segments) == buf.Expected {
 			log.Printf("request %d: all %d segments ready", ts, buf.Expected)
 			a.deliver(ts, buf, false)
-			continue
-		}
-
-		current := len(buf.Segments)
-		if current == buf.lastSeenCount {
-			// За последний тик новых сегментов не поступило —
-			// агент уже отправил всё, что мог; остальные потеряны.
-			log.Printf("request %d: stalled at %d/%d, delivering with error", ts, current, buf.Expected)
-			a.deliver(ts, buf, true)
 		} else {
-			buf.lastSeenCount = current
 			buf.Cycles++
-			log.Printf("request %d: %d/%d segments, cycle %d", ts, current, buf.Expected, buf.Cycles)
+			log.Printf("request %d: %d/%d segments, cycle %d/%d",
+				ts, len(buf.Segments), buf.Expected, buf.Cycles, maxCycles)
+			if buf.Cycles >= maxCycles {
+				log.Printf("request %d: timeout, delivering with error", ts)
+				a.deliver(ts, buf, true)
+			}
 		}
 	}
 }
@@ -145,7 +139,7 @@ func (a *Assembler) tick() {
 func (a *Assembler) deliver(ts int64, buf *assemblyBuffer, hasError bool) {
 	defer delete(a.buffers, ts)
 
-	msg := AudiobookDeliveryMessage{
+	msg := models.AudiobookDeliveryMessage{
 		AudiobookListenerName:        buf.ListenerName,
 		AudiobookRequestTimestamp:    ts,
 		AudiobookDeliveryStatusError: hasError,
@@ -154,18 +148,16 @@ func (a *Assembler) deliver(ts int64, buf *assemblyBuffer, hasError bool) {
 		AudiobookPlaybackStartPoint:  buf.StartPoint,
 	}
 
-	if len(buf.Segments) > 0 {
+	if !hasError && len(buf.Segments) > 0 {
 		msg.AudiobookFullPayload = assembleBase64(buf.Segments)
 	}
 
-	// Отправляем вне мьютекса, чтобы не блокировать tick
-	go func(m AudiobookDeliveryMessage, listener string) {
+	go func(m models.AudiobookDeliveryMessage, listener string) {
 		a.hub.Broadcast(m, listener)
 		a.hub.SendTo(listener, m)
 	}(msg, buf.ListenerName)
 }
 
-// assembleBase64 склеивает сегменты по индексам и кодирует результат в Base64.
 func assembleBase64(segments map[int][]byte) string {
 	keys := make([]int, 0, len(segments))
 	for k := range segments {

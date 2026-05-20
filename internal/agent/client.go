@@ -1,4 +1,4 @@
-package main
+package agent
 
 import (
 	"bytes"
@@ -6,12 +6,22 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+
+	"transport/internal/models"
 )
 
-// InitiateSegmentation отправляет задачу агентному уровню по HTTP POST.
-func InitiateSegmentation(task AudiobookStreamTask) error {
-	agentURL := getEnv("AGENT_URL", "http://localhost:8082")
-	url := agentURL + "/api/v1/agent/initiate-segmentation"
+// Client — HTTP-клиент к агентному уровню.
+type Client struct {
+	agentURL string
+}
+
+func NewClient(agentURL string) *Client {
+	return &Client{agentURL: agentURL}
+}
+
+// InitiateSegmentation отправляет задачу агенту по HTTP POST.
+func (c *Client) InitiateSegmentation(task models.AudiobookStreamTask) error {
+	url := c.agentURL + "/api/v1/agent/initiate-segmentation"
 
 	body, err := json.Marshal(task)
 	if err != nil {
@@ -34,4 +44,3 @@ func InitiateSegmentation(task AudiobookStreamTask) error {
 	log.Printf("agent accepted task for request %d (%s)", task.AudiobookRequestTimestamp, task.AudiobookTitle)
 	return nil
 }
-
